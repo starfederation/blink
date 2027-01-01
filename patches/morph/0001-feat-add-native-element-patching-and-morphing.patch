@@ -1,0 +1,1258 @@
+From 28f25d645d049ac91d72f1dc77cd2638d126738a Mon Sep 17 00:00:00 2001
+From: Delaney Gillilan <delaneygillilan@gmail.com>
+Date: Fri, 1 Jan 2027 10:56:38 -0800
+Subject: [PATCH] feat: add native element patching and morphing
+
+---
+ .../renderer/bindings/generated_in_core.gni   |   6 +
+ .../blink/renderer/bindings/idl_in_core.gni   |   3 +
+ third_party/blink/renderer/core/dom/build.gni |   2 +
+ .../blink/renderer/core/dom/document.cc       |   8 +
+ .../blink/renderer/core/dom/document.h        |   4 +
+ .../blink/renderer/core/dom/document.idl      |   2 +
+ .../blink/renderer/core/dom/element.cc        |  14 +
+ third_party/blink/renderer/core/dom/element.h |   7 +
+ .../blink/renderer/core/dom/element.idl       |   3 +
+ .../blink/renderer/core/dom/element_patch.cc  | 853 ++++++++++++++++++
+ .../blink/renderer/core/dom/element_patch.h   |  45 +
+ .../renderer/core/dom/element_patch_mode.idl  |  14 +
+ .../core/dom/element_patch_namespace.idl      |   9 +
+ .../core/dom/element_patch_options.idl        |  15 +
+ .../blink/renderer/core/dom/shadow_root.cc    |   7 +
+ .../blink/renderer/core/dom/shadow_root.h     |   4 +
+ .../blink/renderer/core/dom/shadow_root.idl   |   2 +
+ .../platform/runtime_enabled_features.json5   |   4 +
+ 18 files changed, 1002 insertions(+)
+ create mode 100644 third_party/blink/renderer/core/dom/element_patch.cc
+ create mode 100644 third_party/blink/renderer/core/dom/element_patch.h
+ create mode 100644 third_party/blink/renderer/core/dom/element_patch_mode.idl
+ create mode 100644 third_party/blink/renderer/core/dom/element_patch_namespace.idl
+ create mode 100644 third_party/blink/renderer/core/dom/element_patch_options.idl
+
+diff --git a/third_party/blink/renderer/bindings/generated_in_core.gni b/third_party/blink/renderer/bindings/generated_in_core.gni
+index 646b7598e6..8ff8060465 100644
+--- a/third_party/blink/renderer/bindings/generated_in_core.gni
++++ b/third_party/blink/renderer/bindings/generated_in_core.gni
+@@ -228,6 +228,8 @@ generated_dictionary_sources_in_core = [
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_geometry_update_event_init.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_image_default_size.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_image_default_size.h",
++  "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_patch_options.cc",
++  "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_patch_options.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_error_event_init.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_error_event_init.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_event_init.cc",
+@@ -643,6 +645,10 @@ generated_enumeration_sources_in_core = [
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_directive_type.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_document_ready_state.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_document_ready_state.h",
++  "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_patch_mode.cc",
++  "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_patch_mode.h",
++  "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_patch_namespace.cc",
++  "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_element_patch_namespace.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_ending_type.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_ending_type.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/core/v8/v8_fence_reporting_destination.cc",
+diff --git a/third_party/blink/renderer/bindings/idl_in_core.gni b/third_party/blink/renderer/bindings/idl_in_core.gni
+index 4dbd2026e3..2270b53764 100644
+--- a/third_party/blink/renderer/bindings/idl_in_core.gni
++++ b/third_party/blink/renderer/bindings/idl_in_core.gni
+@@ -165,6 +165,9 @@ static_idl_files_in_core = [
+   "//third_party/blink/renderer/core/dom/element_creation_options.idl",
+   "//third_party/blink/renderer/core/dom/element_css_inline_style.idl",
+   "//third_party/blink/renderer/core/dom/element_definition_options.idl",
++  "//third_party/blink/renderer/core/dom/element_patch_mode.idl",
++  "//third_party/blink/renderer/core/dom/element_patch_namespace.idl",
++  "//third_party/blink/renderer/core/dom/element_patch_options.idl",
+   "//third_party/blink/renderer/core/dom/events/add_event_listener_options.idl",
+   "//third_party/blink/renderer/core/dom/events/custom_event.idl",
+   "//third_party/blink/renderer/core/dom/events/custom_event_init.idl",
+diff --git a/third_party/blink/renderer/core/dom/build.gni b/third_party/blink/renderer/core/dom/build.gni
+index 1a50665e5b..cc5f2d7902 100644
+--- a/third_party/blink/renderer/core/dom/build.gni
++++ b/third_party/blink/renderer/core/dom/build.gni
+@@ -13,6 +13,8 @@ blink_core_hot_sources_dom = [
+   "element.h",
+   "element_data_cache.cc",
+   "element_data_cache.h",
++  "element_patch.cc",
++  "element_patch.h",
+   "events/event_dispatcher.cc",
+   "events/event_dispatcher.h",
+   "events/event_path.cc",
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 0094320d07..87c91380db 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -161,6 +161,7 @@
+ #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/element_data_cache.h"
++#include "third_party/blink/renderer/core/dom/element_patch.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
+@@ -1773,6 +1774,13 @@ DocumentFragment* Document::createDocumentFragment() {
+   return DocumentFragment::Create(*this);
+ }
+ 
++HeapVector<Member<Element>> Document::patchElements(
++    const String& html,
++    const ElementPatchOptions* options,
++    ExceptionState& exception_state) {
++  return blink::PatchElements(*this, html, options, exception_state);
++}
++
+ Text* Document::createTextNode(const String& data) {
+   return Text::Create(*this, data);
+ }
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+index 63eb1f8522..7e549fd92b 100644
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -200,6 +200,7 @@ class DocumentType;
+ class Element;
+ class ElementDataCache;
+ class ElementIntersectionObserverData;
++class ElementPatchOptions;
+ class Event;
+ class EventFactoryBase;
+ class EventListener;
+@@ -582,6 +583,9 @@ class CORE_EXPORT Document : public ContainerNode,
+   Location* location() const;
+ 
+   DocumentFragment* createDocumentFragment();
++  HeapVector<Member<Element>> patchElements(const String& html,
++                                            const ElementPatchOptions*,
++                                            ExceptionState&);
+   Text* createTextNode(const String& data);
+   Comment* createComment(const String& data);
+   CDATASection* createCDATASection(const String& data, ExceptionState&);
+diff --git a/third_party/blink/renderer/core/dom/document.idl b/third_party/blink/renderer/core/dom/document.idl
+index 238d214190..0421c7a464 100644
+--- a/third_party/blink/renderer/core/dom/document.idl
++++ b/third_party/blink/renderer/core/dom/document.idl
+@@ -61,6 +61,8 @@ typedef (HTMLScriptElement or SVGScriptElement) HTMLOrSVGScriptElement;
+ 
+     [RaisesException, CEReactions] Node adoptNode(Node node);
+ 
++    [RuntimeEnabled=ElementPatch, RaisesException, CEReactions] sequence<Element> patchElements(DOMString html, optional ElementPatchOptions options = {});
++
+     [NewObject, RaisesException, MeasureAs=DocumentCreateAttribute] Attr createAttribute(DOMString localName);
+     [NewObject, RaisesException, MeasureAs=DocumentCreateAttributeNS] Attr createAttributeNS(DOMString? namespaceURI, DOMString qualifiedName);
+ 
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 31202e2644..2beed9990a 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/element_patch.h"
+ 
+ #include <algorithm>
+ #include <bitset>
+@@ -14786,6 +14787,19 @@ Element* Element::ImplicitAnchorElement() const {
+   return nullptr;
+ }
+ 
++HeapVector<Member<Element>> Element::patchElements(
++    const String& html,
++    const ElementPatchOptions* options,
++    ExceptionState& exception_state) {
++  return blink::PatchElements(*this, html, options, exception_state);
++}
++
++Element* Element::morph(Node* content,
++                        const ElementPatchOptions* options,
++                        ExceptionState& exception_state) {
++  return blink::MorphElement(*this, content, options, exception_state);
++}
++
+ void Element::SetHTMLUnsafeWithoutTrustedTypes(
+     const String& html,
+     ExceptionState& exception_state) {
+diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
+index fc26da6347..b9f09d16f8 100644
+--- a/third_party/blink/renderer/core/dom/element.h
++++ b/third_party/blink/renderer/core/dom/element.h
+@@ -128,6 +128,7 @@ class EditContext;
+ class Element;
+ class ElementAnimations;
+ class ElementInternals;
++class ElementPatchOptions;
+ class ElementIntersectionObserverData;
+ class ExceptionState;
+ class FloatClipRect;
+@@ -1614,6 +1615,12 @@ class CORE_EXPORT Element : public ContainerNode {
+                      TrustedHTMLParserOptions*,
+                      ExceptionState&);
+   void setHTML(const String& html, SetHTMLOptions*, ExceptionState&);
++  HeapVector<Member<Element>> patchElements(const String& html,
++                                            const ElementPatchOptions*,
++                                            ExceptionState&);
++  Element* morph(Node* content,
++                 const ElementPatchOptions*,
++                 ExceptionState&);
+ 
+   void setPointerCapture(PointerId, ExceptionState&);
+   void releasePointerCapture(PointerId, ExceptionState&);
+diff --git a/third_party/blink/renderer/core/dom/element.idl b/third_party/blink/renderer/core/dom/element.idl
+index 48b577f66b..c8ca4d96fe 100644
+--- a/third_party/blink/renderer/core/dom/element.idl
++++ b/third_party/blink/renderer/core/dom/element.idl
+@@ -114,6 +114,9 @@ dictionary ParseHTMLUnsafeOptions {
+     [CEReactions, RaisesException] void insertAdjacentHTML(DOMString position, (TrustedHTML or DOMString) text);
+ 
+     // https://github.com/whatwg/html/pull/9538
++    [RuntimeEnabled=ElementPatch, RaisesException, CEReactions] sequence<Element> patchElements(DOMString html, optional ElementPatchOptions options = {});
++    [RuntimeEnabled=ElementPatch, RaisesException, CEReactions] Element morph(Node content, optional ElementPatchOptions options = {});
++
+     [RaisesException,MeasureAs=SetHTMLUnsafe,CEReactions] void setHTMLUnsafe((TrustedHTML or DOMString) html);
+     // https://wicg.github.io/sanitizer-api/#sanitizer-api
+     // TODO(vogelheim): Merge the 3 setHTMLUnsafe variants into one, once the
+diff --git a/third_party/blink/renderer/core/dom/element_patch.cc b/third_party/blink/renderer/core/dom/element_patch.cc
+new file mode 100644
+index 0000000000..8633ba3860
+--- /dev/null
++++ b/third_party/blink/renderer/core/dom/element_patch.cc
+@@ -0,0 +1,853 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/core/dom/element_patch.h"
++
++#include <utility>
++
++#include "base/containers/span.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_element_patch_mode.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_element_patch_namespace.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_element_patch_options.h"
++#include "third_party/blink/renderer/core/dom/character_data.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/document_fragment.h"
++#include "third_party/blink/renderer/core/dom/document_init.h"
++#include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/events/event.h"
++#include "third_party/blink/renderer/core/dom/node.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/static_node_list.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/html/forms/html_input_element.h"
++#include "third_party/blink/renderer/core/html/forms/html_option_element.h"
++#include "third_party/blink/renderer/core/html/forms/html_select_element.h"
++#include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
++#include "third_party/blink/renderer/core/html/html_body_element.h"
++#include "third_party/blink/renderer/core/html/html_head_element.h"
++#include "third_party/blink/renderer/core/html/html_html_element.h"
++#include "third_party/blink/renderer/core/html/html_template_element.h"
++#include "third_party/blink/renderer/core/html/parser/fragment_parser.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
++#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/member.h"
++#include "third_party/blink/renderer/platform/wtf/hash_map.h"
++#include "third_party/blink/renderer/platform/wtf/hash_set.h"
++#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
++#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
++#include "third_party/blink/renderer/platform/wtf/vector.h"
++
++namespace blink {
++namespace {
++
++String ElementId(const Node* node) {
++  const auto* element = DynamicTo<Element>(node);
++  if (!element) {
++    return String();
++  }
++  return element->GetIdAttribute().GetString();
++}
++
++class ElementPatchOperation final
++    : public GarbageCollected<ElementPatchOperation> {
++ public:
++  ElementPatchOperation(Document& document, const ElementPatchOptions& options)
++      : document_(document),
++        ignore_morph_attribute_(options.ignoreMorphAttribute()),
++        preserve_attr_attribute_(options.preserveAttrAttribute()),
++        prop_change_event_(options.propChangeEvent()),
++        ownership_attribute_(options.morphOwnershipAttribute()),
++        bypass_ownership_(options.bypassMorphOwnership()) {
++    for (const String& name : options.preserveAttributes()) {
++      preserve_attributes_.insert(name);
++    }
++  }
++
++  void SetContent(Node* content) { content_ = content; }
++
++  void PreparePersistentIds(Node* old_root, Node* new_root) {
++    HeapHashMap<String, Member<Element>> new_ids;
++    VisitElements(new_root, [&](Element* element) {
++      String id = element->GetIdAttribute().GetString();
++      if (!id.empty()) {
++        new_ids.insert(id, Member<Element>(element));
++      }
++    });
++    if (new_ids.empty()) {
++      return;
++    }
++    VisitElements(old_root, [&](Element* element) {
++      if (element == old_root) {
++        return;
++      }
++      String id = element->GetIdAttribute().GetString();
++      if (id.empty()) {
++        return;
++      }
++      auto it = new_ids.find(id);
++      if (it == new_ids.end()) {
++        return;
++      }
++      Element* new_element = it->value.Get();
++      if (element->tagName() != new_element->tagName()) {
++        return;
++      }
++      persistent_ids_.insert(id);
++      if (!old_by_id_.Contains(id)) {
++        old_by_id_.insert(id, Member<Element>(element));
++      }
++    });
++  }
++
++  bool ShouldSkipByOwnership(Element* old_element) {
++    if (bypass_ownership_ || ownership_attribute_.empty()) {
++      return false;
++    }
++    const AtomicString attribute = AtomicString(ownership_attribute_);
++    for (Element* ancestor = old_element; ancestor;
++         ancestor = ancestor->parentElement()) {
++      if (!ancestor->hasAttribute(attribute)) {
++        continue;
++      }
++      const AtomicString value = ancestor->getAttribute(attribute);
++      if (value == "true" || (ancestor != old_element && value == "children")) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  bool ShouldSkipByIgnoreAncestor(Element* old_element) {
++    if (ignore_morph_attribute_.empty()) {
++      return false;
++    }
++    const AtomicString attribute = AtomicString(ignore_morph_attribute_);
++    for (Element* ancestor = old_element->parentElement(); ancestor;
++         ancestor = ancestor->parentElement()) {
++      if (ancestor->hasAttribute(attribute)) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  void MorphChildren(ContainerNode* old_parent,
++                     Node* new_parent,
++                     Node* insertion_point,
++                     Node* end_point) {
++    Node* insertion =
++        insertion_point ? insertion_point : old_parent->firstChild();
++    HeapVector<Member<Node>> new_children;
++    for (Node* child = new_parent->firstChild(); child;
++         child = child->nextSibling()) {
++      new_children.push_back(child);
++    }
++    for (Node* new_child : new_children) {
++      if (insertion && insertion != end_point) {
++        String new_id = ElementId(new_child);
++        if (!new_id.empty() && persistent_ids_.Contains(new_id) &&
++            !used_ids_.Contains(new_id) && old_by_id_.Contains(new_id)) {
++          Element* moved = old_by_id_.at(new_id);
++          Element* new_element = DynamicTo<Element>(new_child);
++          if (new_element && moved != old_parent &&
++              moved->tagName() == new_element->tagName()) {
++            old_parent->InsertBefore(moved, insertion);
++            used_ids_.insert(new_id);
++            MorphNode(moved, new_child);
++            insertion = moved->nextSibling();
++            continue;
++          }
++        }
++
++        Node* best = FindBestMatch(new_child, insertion, end_point);
++        if (best) {
++          if (best != insertion) {
++            Node* cursor = insertion;
++            while (cursor && cursor != best) {
++              Node* next = cursor->nextSibling();
++              RemoveNode(cursor);
++              cursor = next;
++            }
++          }
++          MorphNode(best, new_child);
++          insertion = best->nextSibling();
++          continue;
++        }
++      }
++
++      String new_id = ElementId(new_child);
++      if (!new_id.empty() && persistent_ids_.Contains(new_id) &&
++          !used_ids_.Contains(new_id) && old_by_id_.Contains(new_id)) {
++        Element* moved = old_by_id_.at(new_id);
++        Element* new_element = DynamicTo<Element>(new_child);
++        if (new_element && moved != old_parent &&
++            moved->tagName() == new_element->tagName()) {
++          old_parent->InsertBefore(moved, insertion);
++          used_ids_.insert(new_id);
++          MorphNode(moved, new_child);
++          insertion = moved->nextSibling();
++          continue;
++        }
++      }
++
++      if (SubtreeContainsPersistentId(new_child)) {
++        Node* empty = new_child->cloneNode(false);
++        old_parent->InsertBefore(empty, insertion);
++        MorphNode(empty, new_child);
++        insertion = empty->nextSibling();
++      } else if (new_child->parentNode() == old_parent) {
++        insertion = new_child->nextSibling();
++      } else {
++        old_parent->InsertBefore(new_child, insertion);
++        insertion = new_child->nextSibling();
++      }
++    }
++
++    while (insertion && insertion != end_point) {
++      Node* next = insertion->nextSibling();
++      RemoveNode(insertion);
++      insertion = next;
++    }
++  }
++
++  void ApplyToTarget(Element* target,
++                     Node* content,
++                     V8ElementPatchMode::Enum mode,
++                     bool consume,
++                     HeapVector<Member<Element>>* patched) {
++    if (!target || !content) {
++      return;
++    }
++    Node* old_content = content_;
++    content_ = content;
++
++    switch (mode) {
++      case V8ElementPatchMode::Enum::kRemove: {
++        if (ContainerNode* parent = target->parentNode()) {
++          parent->RemoveChild(target);
++        }
++        break;
++      }
++      case V8ElementPatchMode::Enum::kOuter:
++      case V8ElementPatchMode::Enum::kInner: {
++        if (ShouldSkipByOwnership(target) ||
++            ShouldSkipByIgnoreAncestor(target)) {
++          break;
++        }
++        PreparePersistentIds(target, content);
++        patched->push_back(target);
++        if (mode == V8ElementPatchMode::Enum::kOuter) {
++          ContainerNode* parent = target->parentNode();
++          if (!parent) {
++            break;
++          }
++          MorphChildren(parent, content, target, target->nextSibling());
++        } else {
++          MorphChildren(target, content, nullptr, nullptr);
++        }
++        break;
++      }
++      case V8ElementPatchMode::Enum::kReplace:
++      case V8ElementPatchMode::Enum::kPrepend:
++      case V8ElementPatchMode::Enum::kAppend:
++      case V8ElementPatchMode::Enum::kBefore:
++      case V8ElementPatchMode::Enum::kAfter: {
++        ContainerNode* parent = target->parentNode();
++        if (!parent && (mode == V8ElementPatchMode::Enum::kReplace ||
++                        mode == V8ElementPatchMode::Enum::kBefore ||
++                        mode == V8ElementPatchMode::Enum::kAfter)) {
++          break;
++        }
++        Node* reference = nullptr;
++        ContainerNode* insertion_parent = parent;
++        if (mode == V8ElementPatchMode::Enum::kPrepend ||
++            mode == V8ElementPatchMode::Enum::kAppend) {
++          insertion_parent = target;
++          reference = mode == V8ElementPatchMode::Enum::kPrepend
++                          ? target->firstChild()
++                          : nullptr;
++        } else if (mode == V8ElementPatchMode::Enum::kBefore) {
++          reference = target;
++        } else if (mode == V8ElementPatchMode::Enum::kAfter) {
++          reference = target->nextSibling();
++        } else {
++          reference = target;
++        }
++        Node* child = content->firstChild();
++        while (child) {
++          Node* next = child->nextSibling();
++          Node* inserted = consume ? child : child->cloneNode(true);
++          if (Element* inserted_element = DynamicTo<Element>(inserted)) {
++            patched->push_back(inserted_element);
++          }
++          insertion_parent->InsertBefore(inserted, reference);
++          child = next;
++        }
++        if (mode == V8ElementPatchMode::Enum::kReplace && parent) {
++          parent->RemoveChild(target);
++        }
++        break;
++      }
++    }
++
++    content_ = old_content;
++  }
++
++  void Trace(Visitor* visitor) const {
++    visitor->Trace(document_);
++    visitor->Trace(content_);
++    visitor->Trace(pantry_);
++    visitor->Trace(old_by_id_);
++  }
++
++ private:
++  template <typename Fn>
++  void VisitElements(Node* root, Fn&& fn) {
++    if (!root) {
++      return;
++    }
++    if (Element* element = DynamicTo<Element>(root)) {
++      fn(element);
++    }
++    for (Node* child = root->firstChild(); child;
++         child = child->nextSibling()) {
++      VisitElements(child, std::forward<Fn>(fn));
++    }
++  }
++
++  bool IsPersistentOldNode(Node* node) {
++    Element* element = DynamicTo<Element>(node);
++    if (!element) {
++      return false;
++    }
++    String id = element->GetIdAttribute().GetString();
++    return !id.empty() && persistent_ids_.Contains(id) &&
++           !used_ids_.Contains(id) && old_by_id_.Contains(id) &&
++           old_by_id_.at(id) == element;
++  }
++
++  bool SubtreeContainsPersistentId(Node* node) {
++    if (persistent_ids_.empty()) {
++      return false;
++    }
++    bool found = false;
++    for (Node* child = node->firstChild(); child && !found;
++         child = child->nextSibling()) {
++      VisitElements(child, [&](Element* element) {
++        if (found) {
++          return;
++        }
++        String id = element->GetIdAttribute().GetString();
++        if (!id.empty() && persistent_ids_.Contains(id) &&
++            !used_ids_.Contains(id) && old_by_id_.Contains(id)) {
++          found = true;
++        }
++      });
++    }
++    return found;
++  }
++
++  bool IsSoftMatch(Node* old_node, Node* new_node) {
++    if (old_node->getNodeType() != new_node->getNodeType()) {
++      return false;
++    }
++    Element* old_element = DynamicTo<Element>(old_node);
++    Element* new_element = DynamicTo<Element>(new_node);
++    if (!old_element || !new_element) {
++      return true;
++    }
++    if (old_element->tagName() != new_element->tagName()) {
++      return false;
++    }
++    String old_id = old_element->GetIdAttribute().GetString();
++    String new_id = new_element->GetIdAttribute().GetString();
++    return old_id.empty() || old_id == new_id;
++  }
++
++  Node* FindBestMatch(Node* new_node, Node* start, Node* end) {
++    Node* best = nullptr;
++    String new_id = ElementId(new_node);
++    for (Node* cursor = start; cursor && cursor != end;
++         cursor = cursor->nextSibling()) {
++      if (!IsSoftMatch(cursor, new_node)) {
++        continue;
++      }
++      String cursor_id = ElementId(cursor);
++      if (!new_id.empty() && cursor_id == new_id) {
++        return cursor;
++      }
++      if (IsPersistentOldNode(cursor)) {
++        continue;
++      }
++      if (!best) {
++        best = cursor;
++      }
++    }
++    return best;
++  }
++
++  DocumentFragment* Pantry() {
++    if (!pantry_) {
++      pantry_ = document_->createDocumentFragment();
++    }
++    return pantry_.Get();
++  }
++
++  void RemoveNode(Node* node) {
++    if (!node) {
++      return;
++    }
++    if (IsPersistentOldNode(node)) {
++      Pantry()->AppendChild(node);
++      return;
++    }
++    if (ContainerNode* parent = node->parentNode()) {
++      parent->RemoveChild(node);
++    }
++  }
++
++  bool IsPreservedName(const String& name,
++                       const HashSet<String>& local_preserve) {
++    return local_preserve.Contains(name) || preserve_attributes_.Contains(name);
++  }
++
++  void MorphNode(Node* old_node, Node* new_node) {
++    if (!old_node || !new_node || old_node == new_node ||
++        old_node->getNodeType() != new_node->getNodeType()) {
++      return;
++    }
++
++    if (Element* old_element = DynamicTo<Element>(old_node)) {
++      Element* new_element = DynamicTo<Element>(new_node);
++      if (!new_element) {
++        return;
++      }
++
++      if (!ignore_morph_attribute_.empty()) {
++        const AtomicString attribute = AtomicString(ignore_morph_attribute_);
++        if (old_element->hasAttribute(attribute) &&
++            new_element->hasAttribute(attribute)) {
++          return;
++        }
++      }
++
++      bool skip_children = false;
++      if (!ownership_attribute_.empty() && !bypass_ownership_) {
++        const AtomicString attribute = AtomicString(ownership_attribute_);
++        if (old_element->hasAttribute(attribute)) {
++          const AtomicString value = old_element->getAttribute(attribute);
++          if (value == "true") {
++            return;
++          }
++          if (value == "children") {
++            skip_children = true;
++          }
++        }
++      }
++
++      HashSet<String> local_preserve;
++      if (!preserve_attr_attribute_.empty()) {
++        String raw =
++            new_element->getAttribute(AtomicString(preserve_attr_attribute_))
++                .GetString();
++        wtf_size_t start = 0;
++        while (start <= raw.length()) {
++          wtf_size_t end = raw.find(' ', start);
++          if (end == kNotFound) {
++            end = raw.length();
++          }
++          if (end > start) {
++            local_preserve.insert(raw.DeprecatedSubstring(start, end - start));
++          }
++          if (end == raw.length()) {
++            break;
++          }
++          start = end + 1;
++        }
++      }
++
++      if (auto* old_input = DynamicTo<HTMLInputElement>(old_element)) {
++        if (auto* new_input = DynamicTo<HTMLInputElement>(new_element)) {
++          if (new_input->type() != "file") {
++            String old_value =
++                old_input->getAttribute(AtomicString("value")).GetString();
++            String new_value =
++                new_input->getAttribute(AtomicString("value")).GetString();
++            if (old_value != new_value && !local_preserve.Contains("value")) {
++              old_input->SetValue(new_value);
++              should_dispatch_prop_change_ = true;
++            }
++            bool new_checked = new_input->hasAttribute(AtomicString("checked"));
++            if (old_input->hasAttribute(AtomicString("checked")) !=
++                    new_checked &&
++                !local_preserve.Contains("checked")) {
++              old_input->SetChecked(new_checked);
++              should_dispatch_prop_change_ = true;
++            }
++          }
++        }
++      } else if (auto* old_textarea =
++                     DynamicTo<HTMLTextAreaElement>(old_element)) {
++        if (auto* new_textarea = DynamicTo<HTMLTextAreaElement>(new_element)) {
++          String new_value = new_textarea->valueForBinding();
++          if (old_textarea->defaultValue() != new_value &&
++              !local_preserve.Contains("value")) {
++            old_textarea->setValueForBinding(new_value);
++            should_dispatch_prop_change_ = true;
++          }
++        }
++      } else if (auto* old_option = DynamicTo<HTMLOptionElement>(old_element)) {
++        if (auto* new_option = DynamicTo<HTMLOptionElement>(new_element)) {
++          bool new_selected =
++              new_option->hasAttribute(AtomicString("selected"));
++          if (old_option->hasAttribute(AtomicString("selected")) !=
++                  new_selected &&
++              !local_preserve.Contains("selected")) {
++            old_option->setSelectedForBinding(new_selected);
++            should_dispatch_prop_change_ = true;
++          }
++        }
++      }
++
++      for (const Attribute& attribute : new_element->Attributes()) {
++        String name = attribute.GetName().LocalName().GetString();
++        if (local_preserve.Contains(name)) {
++          continue;
++        }
++        if (old_element->getAttribute(attribute.GetName()) !=
++            attribute.Value()) {
++          old_element->setAttribute(attribute.GetName(), attribute.Value());
++        }
++      }
++
++      Vector<QualifiedName> to_remove;
++      for (const Attribute& attribute : old_element->Attributes()) {
++        String name = attribute.GetName().LocalName().GetString();
++        if (IsPreservedName(name, local_preserve)) {
++          continue;
++        }
++        if (!new_element->hasAttribute(attribute.GetName())) {
++          to_remove.push_back(attribute.GetName());
++        }
++      }
++      for (const QualifiedName& name : to_remove) {
++        old_element->removeAttribute(name);
++      }
++
++      if (should_dispatch_prop_change_ && !prop_change_event_.empty()) {
++        should_dispatch_prop_change_ = false;
++        Element* dispatch_target = old_element;
++        if (auto* option = DynamicTo<HTMLOptionElement>(old_element)) {
++          if (option->OwnerSelectElement()) {
++            dispatch_target = option->OwnerSelectElement();
++          }
++        }
++        dispatch_target->DispatchEvent(
++            *Event::CreateBubble(AtomicString(prop_change_event_)));
++      }
++      should_dispatch_prop_change_ = false;
++
++      if (skip_children) {
++        return;
++      }
++
++      if (auto* old_template = DynamicTo<HTMLTemplateElement>(old_element)) {
++        if (auto* new_template = DynamicTo<HTMLTemplateElement>(new_element)) {
++          MorphChildren(old_template->content(), new_template->content(),
++                        nullptr, nullptr);
++          return;
++        }
++      }
++
++      MorphChildren(old_element, new_element, nullptr, nullptr);
++      return;
++    }
++
++    if (old_node->getNodeType() == Node::kTextNode ||
++        old_node->getNodeType() == Node::kCommentNode) {
++      if (old_node->nodeValue() != new_node->nodeValue()) {
++        To<CharacterData>(old_node)->setData(new_node->nodeValue());
++      }
++    }
++  }
++
++  Member<Document> document_;
++  Member<Node> content_;
++  Member<DocumentFragment> pantry_;
++  String ignore_morph_attribute_;
++  String preserve_attr_attribute_;
++  String prop_change_event_;
++  String ownership_attribute_;
++  bool bypass_ownership_ = false;
++  bool should_dispatch_prop_change_ = false;
++  HashSet<String> preserve_attributes_;
++  HashSet<String> persistent_ids_;
++  HashSet<String> used_ids_;
++  HeapHashMap<String, Member<Element>> old_by_id_;
++};
++
++DocumentFragment* ParsePatchContent(Document& document,
++                                    const String& html,
++                                    V8ElementPatchNamespace::Enum ns,
++                                    ExceptionState& exception_state) {
++  const bool has_html = html.find("</html>") != kNotFound;
++  const bool has_head = html.find("</head>") != kNotFound;
++  const bool has_body = html.find("</body>") != kNotFound;
++
++  if (has_html || has_head || has_body) {
++    ExecutionContext* context = document.GetExecutionContext();
++    if (!context || !context->GetAgent()) {
++      exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
++                                        "Cannot parse HTML document.");
++      return nullptr;
++    }
++    Document* parsed = DocumentInit::Create()
++                           .WithURL(document.Url())
++                           .WithTypeFrom(AtomicString("text/html"))
++                           .WithExecutionContext(context)
++                           .WithAgent(*context->GetAgent())
++                           .CreateDocument();
++    parsed->setAllowDeclarativeShadowRoots(false);
++    parsed->SetIsDOMParserDocument(true);
++    parsed->SetContentFromDOMParser(html);
++    parsed->SetMimeType(AtomicString("text/html"));
++
++    DocumentFragment* result = document.createDocumentFragment();
++    if (has_html) {
++      if (parsed->documentElement()) {
++        result->AppendChild(parsed->documentElement());
++      }
++    } else if (has_head && has_body) {
++      if (parsed->head()) {
++        result->AppendChild(parsed->head());
++      }
++      if (parsed->body()) {
++        result->AppendChild(parsed->body());
++      }
++    } else if (has_head) {
++      if (parsed->head()) {
++        result->AppendChild(parsed->head());
++      }
++    } else {
++      if (parsed->body()) {
++        result->AppendChild(parsed->body());
++      }
++    }
++    return result;
++  }
++
++  Element* template_context = document.CreateElementForBinding(
++      AtomicString("template"), exception_state);
++  if (!template_context || exception_state.HadException()) {
++    return nullptr;
++  }
++
++  String wrapped = html;
++  String wrapper_tag;
++  if (ns == V8ElementPatchNamespace::Enum::kSVG) {
++    wrapper_tag = "svg";
++  } else if (ns == V8ElementPatchNamespace::Enum::kMathML) {
++    wrapper_tag = "math";
++  }
++  if (!wrapper_tag.empty()) {
++    wrapped = StrCat({"<", wrapper_tag, ">", html, "</", wrapper_tag, ">"});
++  }
++
++  DocumentFragment* parsed = CreateContextualFragment(
++      wrapped, template_context, FragmentParserOptions(), exception_state);
++  if (!parsed || exception_state.HadException()) {
++    return nullptr;
++  }
++  if (wrapper_tag.empty()) {
++    return parsed;
++  }
++
++  Element* wrapper = nullptr;
++  for (Node* child = parsed->firstChild(); child;
++       child = child->nextSibling()) {
++    if (Element* element = DynamicTo<Element>(child)) {
++      if (element->tagName() == wrapper_tag) {
++        wrapper = element;
++        break;
++      }
++    }
++  }
++  if (!wrapper) {
++    return parsed;
++  }
++  DocumentFragment* result = document.createDocumentFragment();
++  while (Node* child = wrapper->firstChild()) {
++    result->AppendChild(child);
++  }
++  return result;
++}
++
++}  // namespace
++
++HeapVector<Member<Element>> PatchElements(Document& document,
++                                          const String& html,
++                                          const ElementPatchOptions* options,
++                                          ExceptionState& exception_state) {
++  HeapVector<Member<Element>> patched;
++  if (!options) {
++    options = MakeGarbageCollected<ElementPatchOptions>();
++  }
++  DocumentFragment* content = ParsePatchContent(
++      document, html, options->namespaceName().AsEnum(), exception_state);
++  if (!content || exception_state.HadException()) {
++    return patched;
++  }
++
++  ElementPatchOperation* operation =
++      MakeGarbageCollected<ElementPatchOperation>(document, *options);
++  operation->SetContent(content);
++
++  V8ElementPatchMode::Enum mode = options->mode().AsEnum();
++  String selector = options->selector();
++  if (!selector.empty()) {
++    StaticElementList* targets =
++        document.QuerySelectorAll(AtomicString(selector), exception_state);
++    if (!targets || exception_state.HadException()) {
++      return patched;
++    }
++    for (unsigned i = 0; i < targets->length(); ++i) {
++      Element* target = targets->item(i);
++      Node* target_content =
++          targets->length() == 1 ? content : content->cloneNode(true);
++      operation->ApplyToTarget(target, target_content, mode,
++                               targets->length() == 1, &patched);
++    }
++    return patched;
++  }
++
++  if (mode != V8ElementPatchMode::Enum::kOuter &&
++      mode != V8ElementPatchMode::Enum::kReplace) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kSyntaxError,
++        "selector is required for this patch mode");
++    return patched;
++  }
++
++  HeapVector<Member<Element>> content_elements;
++  for (Node* child = content->firstChild(); child;
++       child = child->nextSibling()) {
++    if (Element* element = DynamicTo<Element>(child)) {
++      content_elements.push_back(element);
++    }
++  }
++  for (Element* child : content_elements) {
++    Element* target = nullptr;
++    if (IsA<HTMLHtmlElement>(child)) {
++      target = document.documentElement();
++    } else if (IsA<HTMLBodyElement>(child)) {
++      target = document.body();
++    } else if (IsA<HTMLHeadElement>(child)) {
++      target = document.head();
++    } else {
++      const AtomicString id = child->GetIdAttribute();
++      if (!id.empty()) {
++        target = document.getElementById(id);
++      }
++    }
++    if (!target) {
++      continue;
++    }
++    operation->ApplyToTarget(target, child, mode, true, &patched);
++  }
++  return patched;
++}
++
++HeapVector<Member<Element>> PatchElements(Element& element,
++                                          const String& html,
++                                          const ElementPatchOptions* options,
++                                          ExceptionState& exception_state) {
++  HeapVector<Member<Element>> patched;
++  if (!options) {
++    options = MakeGarbageCollected<ElementPatchOptions>();
++  }
++  DocumentFragment* content =
++      ParsePatchContent(element.GetDocument(), html,
++                        options->namespaceName().AsEnum(), exception_state);
++  if (!content || exception_state.HadException()) {
++    return patched;
++  }
++  ElementPatchOperation* operation =
++      MakeGarbageCollected<ElementPatchOperation>(element.GetDocument(),
++                                                  *options);
++  operation->SetContent(content);
++  operation->ApplyToTarget(&element, content, options->mode().AsEnum(), true,
++                           &patched);
++  return patched;
++}
++
++Element* MorphElement(Element& element,
++                      Node* content,
++                      const ElementPatchOptions* options,
++                      ExceptionState& exception_state) {
++  if (!content) {
++    return &element;
++  }
++  if (!options) {
++    options = MakeGarbageCollected<ElementPatchOptions>();
++  }
++  Node* new_parent = content;
++  if (!content->IsDocumentFragment()) {
++    DocumentFragment* wrapper = element.GetDocument().createDocumentFragment();
++    wrapper->AppendChild(content);
++    new_parent = wrapper;
++  }
++  ElementPatchOperation* operation =
++      MakeGarbageCollected<ElementPatchOperation>(element.GetDocument(),
++                                                  *options);
++  operation->SetContent(new_parent);
++
++  if (options->bypassMorphOwnership()) {
++    // Ownership checks are bypassed through the operation option.
++  }
++  V8ElementPatchMode::Enum mode = options->mode().AsEnum();
++  if (mode == V8ElementPatchMode::Enum::kInner) {
++    if (!operation->ShouldSkipByOwnership(&element) &&
++        !operation->ShouldSkipByIgnoreAncestor(&element)) {
++      operation->PreparePersistentIds(&element, new_parent);
++      operation->MorphChildren(&element, new_parent, nullptr, nullptr);
++    }
++  } else {
++    if (!operation->ShouldSkipByOwnership(&element) &&
++        !operation->ShouldSkipByIgnoreAncestor(&element)) {
++      operation->PreparePersistentIds(&element, new_parent);
++      if (ContainerNode* parent = element.parentNode()) {
++        operation->MorphChildren(parent, new_parent, &element,
++                                 element.nextSibling());
++      }
++    }
++  }
++  return &element;
++}
++
++ShadowRoot* MorphShadowRoot(ShadowRoot& root,
++                            Node* content,
++                            const ElementPatchOptions* options,
++                            ExceptionState& exception_state) {
++  if (!content) {
++    return &root;
++  }
++  if (!options) {
++    options = MakeGarbageCollected<ElementPatchOptions>();
++  }
++  Node* new_parent = content;
++  if (!content->IsDocumentFragment()) {
++    DocumentFragment* wrapper = root.GetDocument().createDocumentFragment();
++    wrapper->AppendChild(content);
++    new_parent = wrapper;
++  }
++  ElementPatchOperation* operation =
++      MakeGarbageCollected<ElementPatchOperation>(root.GetDocument(), *options);
++  operation->SetContent(new_parent);
++  operation->PreparePersistentIds(&root, new_parent);
++  operation->MorphChildren(&root, new_parent, nullptr, nullptr);
++  return &root;
++}
++
++}  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/element_patch.h b/third_party/blink/renderer/core/dom/element_patch.h
+new file mode 100644
+index 0000000000..b879b82897
+--- /dev/null
++++ b/third_party/blink/renderer/core/dom/element_patch.h
+@@ -0,0 +1,45 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_DOM_ELEMENT_PATCH_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_DOM_ELEMENT_PATCH_H_
++
++#include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
++#include "third_party/blink/renderer/platform/heap/member.h"
++
++namespace blink {
++
++class Document;
++class Element;
++class ElementPatchOptions;
++class ExceptionState;
++class Node;
++class ShadowRoot;
++
++CORE_EXPORT HeapVector<Member<Element>> PatchElements(
++    Document&,
++    const String& html,
++    const ElementPatchOptions*,
++    ExceptionState&);
++
++CORE_EXPORT HeapVector<Member<Element>> PatchElements(
++    Element&,
++    const String& html,
++    const ElementPatchOptions*,
++    ExceptionState&);
++
++CORE_EXPORT Element* MorphElement(Element&,
++                                  Node* content,
++                                  const ElementPatchOptions*,
++                                  ExceptionState&);
++
++CORE_EXPORT ShadowRoot* MorphShadowRoot(ShadowRoot&,
++                                        Node* content,
++                                        const ElementPatchOptions*,
++                                        ExceptionState&);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_DOM_ELEMENT_PATCH_H_
+diff --git a/third_party/blink/renderer/core/dom/element_patch_mode.idl b/third_party/blink/renderer/core/dom/element_patch_mode.idl
+new file mode 100644
+index 0000000000..6210fd59dc
+--- /dev/null
++++ b/third_party/blink/renderer/core/dom/element_patch_mode.idl
+@@ -0,0 +1,14 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++enum ElementPatchMode {
++  "remove",
++  "outer",
++  "inner",
++  "replace",
++  "prepend",
++  "append",
++  "before",
++  "after"
++};
+diff --git a/third_party/blink/renderer/core/dom/element_patch_namespace.idl b/third_party/blink/renderer/core/dom/element_patch_namespace.idl
+new file mode 100644
+index 0000000000..dbfb063f74
+--- /dev/null
++++ b/third_party/blink/renderer/core/dom/element_patch_namespace.idl
+@@ -0,0 +1,9 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++enum ElementPatchNamespace {
++  "html",
++  "svg",
++  "mathml"
++};
+diff --git a/third_party/blink/renderer/core/dom/element_patch_options.idl b/third_party/blink/renderer/core/dom/element_patch_options.idl
+new file mode 100644
+index 0000000000..266303a2aa
+--- /dev/null
++++ b/third_party/blink/renderer/core/dom/element_patch_options.idl
+@@ -0,0 +1,15 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++dictionary ElementPatchOptions {
++  DOMString selector = "";
++  ElementPatchMode mode = "outer";
++  ElementPatchNamespace namespaceName = "html";
++  DOMString ignoreMorphAttribute = "";
++  DOMString preserveAttrAttribute = "";
++  DOMString propChangeEvent = "";
++  sequence<DOMString> preserveAttributes = [];
++  DOMString morphOwnershipAttribute = "";
++  boolean bypassMorphOwnership = false;
++};
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.cc b/third_party/blink/renderer/core/dom/shadow_root.cc
+index 8a457112a6..cc65cf827c 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.cc
++++ b/third_party/blink/renderer/core/dom/shadow_root.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/element_patch.h"
+ 
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/module_request.h"
+@@ -187,6 +188,12 @@ void ShadowRoot::setInnerHTML(
+       trusted_types_names::kInnerHTML, exception_state);
+ }
+ 
++ShadowRoot* ShadowRoot::morph(Node* content,
++                              const ElementPatchOptions* options,
++                              ExceptionState& exception_state) {
++  return blink::MorphShadowRoot(*this, content, options, exception_state);
++}
++
+ void ShadowRoot::setHTMLUnsafe(const V8UnionStringOrTrustedHTML* html,
+                                ExceptionState& exception_state) {
+   UseCounter::Count(GetDocument(), WebFeature::kHTMLUnsafeMethods);
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.h b/third_party/blink/renderer/core/dom/shadow_root.h
+index 17db3966b1..4189004c22 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.h
++++ b/third_party/blink/renderer/core/dom/shadow_root.h
+@@ -47,6 +47,7 @@ namespace blink {
+ class Document;
+ class ExceptionState;
+ class SetHTMLOptions;
++class ElementPatchOptions;
+ class SetHTMLUnsafeOptions;
+ class SlotAssignment;
+ class ReferenceTargetIdObserver;
+@@ -135,6 +136,9 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
+   String innerHTML() const;
+   void setInnerHTML(const V8UnionStringLegacyNullToEmptyStringOrTrustedHTML*,
+                     ExceptionState&);
++  ShadowRoot* morph(Node* content,
++                    const ElementPatchOptions*,
++                    ExceptionState&);
+   void setHTMLUnsafe(const V8UnionStringOrTrustedHTML* html, ExceptionState&);
+   void setHTMLUnsafe(const V8UnionStringOrTrustedHTML* html,
+                      SetHTMLUnsafeOptions*,
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.idl b/third_party/blink/renderer/core/dom/shadow_root.idl
+index fd31a01b11..0b86578f84 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.idl
++++ b/third_party/blink/renderer/core/dom/shadow_root.idl
+@@ -54,6 +54,8 @@ interface ShadowRoot : DocumentFragment {
+     // See https://crbug.com/346835896
+     [RuntimeEnabled=ShadowRootReferenceTarget] attribute DOMString? referenceTarget;
+ 
++    [RuntimeEnabled=ElementPatch, RaisesException, CEReactions] ShadowRoot morph(Node content, optional ElementPatchOptions options = {});
++
+     // TODO(nrosenthal): remove duplicates once flags are merged.
+     [RaisesException,MeasureAs=SetHTMLUnsafe,CEReactions] void setHTMLUnsafe((TrustedHTML or DOMString) string);
+     [RuntimeEnabled=SanitizerAPI,RaisesException,MeasureAs=SetHTMLUnsafe,CEReactions] void setHTMLUnsafe((TrustedHTML or DOMString) html, SetHTMLUnsafeOptions options);
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 988a16c047..998d085693 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3164,6 +3164,10 @@
+       name: "ElementInternalsBehaviors",
+       status: "experimental",
+     },
++    {
++      name: "ElementPatch",
++      status: "experimental",
++    },
+     {
+       name: "ElementMatchContainer",
+       status: "test",
+-- 
+2.56.1
+
