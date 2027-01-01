@@ -30,13 +30,17 @@
             bison
             clang
             curl
+            expat
             file
             flex
             gn
             gperf
             jq
+            libffi
+            libxml2
             lld
             ninja
+            openssl
             patch
             perl
             pkg-config
@@ -46,7 +50,18 @@
             which
             xz
             zip
+            zlib
           ];
+          hostLibs = pkgs.lib.makeLibraryPath (
+            with pkgs;
+            [
+              expat
+              libffi
+              libxml2
+              openssl
+              zlib
+            ]
+          );
           workspaceTools = with pkgs; [
             git
             nodejs
@@ -57,6 +72,7 @@
             packages = chromiumTools ++ workspaceTools;
 
             shellHook = ''
+              export LD_LIBRARY_PATH="${hostLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               export DEPOT_TOOLS_UPDATE=0
               export DEPOT_TOOLS_WIN_TOOLCHAIN=0
               export DEPOT_TOOLS_DIR="/data/blink/depot_tools"
