@@ -55,10 +55,42 @@
           hostLibs = pkgs.lib.makeLibraryPath (
             with pkgs;
             [
+              alsa-lib
+              at-spi2-atk
+              at-spi2-core
+              cairo
+              cups
+              dbus
               expat
+              fontconfig
+              freetype
+              glib
+              libdrm
               libffi
+              libgbm
+              libGL
+              libxkbcommon
               libxml2
+              libX11
+              libXau
+              libXcomposite
+              libXcursor
+              libXdamage
+              libXdmcp
+              libXext
+              libXfixes
+              libXi
+              libXrandr
+              libXrender
+              libXtst
+              libxcb
+              libxshmfence
+              nspr
+              nss
               openssl
+              pango
+              systemd
+              wayland
               zlib
             ]
           );
@@ -73,6 +105,7 @@
 
             shellHook = ''
               export LD_LIBRARY_PATH="${hostLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              export NIX_LD="${pkgs.glibc}/lib/ld-linux-x86-64.so.2"
               export DEPOT_TOOLS_UPDATE=0
               export DEPOT_TOOLS_WIN_TOOLCHAIN=0
               export DEPOT_TOOLS_DIR="/data/blink/depot_tools"
