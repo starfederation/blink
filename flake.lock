@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "depot-tools": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798613874,
+        "narHash": "sha256-mDQFW0zl7MJawJwcIf9KGzdFciA/Yf+Fo5v9rBKi8oU=",
+        "ref": "refs/heads/main",
+        "rev": "5155865cca5e79641f6f1c731279a428e2aa1b63",
+        "revCount": 12928,
+        "type": "git",
+        "url": "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
+      },
+      "original": {
+        "rev": "5155865cca5e79641f6f1c731279a428e2aa1b63",
+        "type": "git",
+        "url": "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1798585937,
@@ -18,6 +35,7 @@
     },
     "root": {
       "inputs": {
+        "depot-tools": "depot-tools",
         "nixpkgs": "nixpkgs"
       }
     }
