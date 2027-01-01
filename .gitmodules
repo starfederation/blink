@@ -1,0 +1,4 @@
+[submodule "datastar"]
+	path = datastar
+	url = git@github.com:starfederation/datastar.git
+	branch = feature/native-sse
