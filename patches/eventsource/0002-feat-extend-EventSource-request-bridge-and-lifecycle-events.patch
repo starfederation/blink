@@ -1,0 +1,838 @@
+From 88115724f9fd09b676e6381e538a9080dc5b34eb Mon Sep 17 00:00:00 2001
+From: Delaney Gillilan <delaneygillilan@gmail.com>
+Date: Fri, 1 Jan 2027 12:01:57 -0800
+Subject: [PATCH] feat: extend EventSource request bridge and lifecycle events
+
+---
+ .../bindings/generated_in_modules.gni         |   4 +-
+ .../renderer/bindings/idl_in_modules.gni      |   1 +
+ .../renderer/modules/eventsource/BUILD.gn     |   2 +
+ .../modules/eventsource/event_source.cc       | 271 +++++++++++++++---
+ .../modules/eventsource/event_source.h        |  15 +-
+ .../modules/eventsource/event_source.idl      |   1 +
+ .../modules/eventsource/event_source_init.idl |   4 +
+ .../event_source_response_event.cc            |  39 +--
+ .../eventsource/event_source_response_event.h |  34 ++-
+ .../event_source_response_event.idl           |  14 +-
+ .../eventsource/event_source_state_event.cc   |  28 ++
+ .../eventsource/event_source_state_event.h    |  40 +++
+ .../eventsource/event_source_state_event.idl  |  12 +
+ 13 files changed, 385 insertions(+), 80 deletions(-)
+ create mode 100644 third_party/blink/renderer/modules/eventsource/event_source_state_event.cc
+ create mode 100644 third_party/blink/renderer/modules/eventsource/event_source_state_event.h
+ create mode 100644 third_party/blink/renderer/modules/eventsource/event_source_state_event.idl
+
+diff --git a/third_party/blink/renderer/bindings/generated_in_modules.gni b/third_party/blink/renderer/bindings/generated_in_modules.gni
+index c6909d9e90..a51e9238cd 100644
+--- a/third_party/blink/renderer/bindings/generated_in_modules.gni
++++ b/third_party/blink/renderer/bindings/generated_in_modules.gni
+@@ -382,8 +382,6 @@ generated_dictionary_sources_in_modules = [
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_encryption_pattern.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_init.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_init.h",
+-  "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_response_event_init.cc",
+-  "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_response_event_init.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_retry_options.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_retry_options.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_extendable_cookie_change_event_init.cc",
+@@ -2299,6 +2297,8 @@ generated_interface_sources_in_modules = [
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_response_event.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_response_event.h",
++  "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_state_event.cc",
++  "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_event_source_state_event.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_ext_blend_min_max.cc",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_ext_blend_min_max.h",
+   "$root_gen_dir/third_party/blink/renderer/bindings/modules/v8/v8_ext_clip_control.cc",
+diff --git a/third_party/blink/renderer/bindings/idl_in_modules.gni b/third_party/blink/renderer/bindings/idl_in_modules.gni
+index 1eefefa69f..8c0fe6a48f 100644
+--- a/third_party/blink/renderer/bindings/idl_in_modules.gni
++++ b/third_party/blink/renderer/bindings/idl_in_modules.gni
+@@ -275,6 +275,7 @@ static_idl_files_in_modules = [
+   "//third_party/blink/renderer/modules/eventsource/event_source_init.idl",
+   "//third_party/blink/renderer/modules/eventsource/event_source_response_event.idl",
+   "//third_party/blink/renderer/modules/eventsource/event_source_response_mode.idl",
++  "//third_party/blink/renderer/modules/eventsource/event_source_state_event.idl",
+   "//third_party/blink/renderer/modules/eventsource/event_source_retry_options.idl",
+   "//third_party/blink/renderer/modules/eventsource/event_source_retry_policy.idl",
+   "//third_party/blink/renderer/modules/eyedropper/color_selection_options.idl",
+diff --git a/third_party/blink/renderer/modules/eventsource/BUILD.gn b/third_party/blink/renderer/modules/eventsource/BUILD.gn
+index 1e60611578..4507c17919 100644
+--- a/third_party/blink/renderer/modules/eventsource/BUILD.gn
++++ b/third_party/blink/renderer/modules/eventsource/BUILD.gn
+@@ -12,5 +12,7 @@ blink_modules_sources("eventsource") {
+     "event_source_parser.h",
+     "event_source_response_event.cc",
+     "event_source_response_event.h",
++    "event_source_state_event.cc",
++    "event_source_state_event.h",
+   ]
+ }
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.cc b/third_party/blink/renderer/modules/eventsource/event_source.cc
+index 373a2615f5..1a38b44ceb 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source.cc
+@@ -47,28 +47,29 @@
+ #include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_blob.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_form_data.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_mutation_observer_init.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_readable_stream.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_url_search_params.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_event_source_init.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_event_source_response_mode.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_event_source_retry_options.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_event_source_retry_policy.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
++#include "third_party/blink/renderer/core/dom/mutation_observer.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/events/message_event.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+-#include "third_party/blink/renderer/core/fetch/body_stream_buffer.h"
+ #include "third_party/blink/renderer/core/fetch/fetch_header_list.h"
+-#include "third_party/blink/renderer/core/fetch/fetch_response_data.h"
+-#include "third_party/blink/renderer/core/fetch/form_data_bytes_consumer.h"
+ #include "third_party/blink/renderer/core/fetch/headers.h"
+-#include "third_party/blink/renderer/core/fetch/response.h"
+ #include "third_party/blink/renderer/core/fileapi/blob.h"
+ #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/html/forms/form_data.h"
++#include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/core/loader/threadable_loader.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+@@ -78,7 +79,9 @@
+ #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_view.h"
+ #include "third_party/blink/renderer/core/url/url_search_params.h"
+ #include "third_party/blink/renderer/modules/eventsource/event_source_response_event.h"
++#include "third_party/blink/renderer/modules/eventsource/event_source_state_event.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+@@ -90,6 +93,7 @@
+ #include "third_party/blink/renderer/platform/network/http_names.h"
+ #include "third_party/blink/renderer/platform/network/http_parsers.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/supplementable.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+@@ -199,6 +203,66 @@ scoped_refptr<EncodedFormData> ExtractEventSourceBody(
+   return EncodedFormData::Create(base::as_byte_span(utf8));
+ }
+ 
++class EventSourceCancelRegistry final
++    : public GarbageCollected<EventSourceCancelRegistry>,
++      public Supplement<ExecutionContext> {
++ public:
++  static constexpr char kSupplementName[] = "EventSourceCancelRegistry";
++
++  explicit EventSourceCancelRegistry(ExecutionContext& context)
++      : Supplement<ExecutionContext>(context) {}
++
++  static EventSourceCancelRegistry& From(ExecutionContext& context) {
++    EventSourceCancelRegistry* registry =
++        Supplement<ExecutionContext>::From<EventSourceCancelRegistry>(context);
++    if (!registry) {
++      registry = MakeGarbageCollected<EventSourceCancelRegistry>(context);
++      Supplement<ExecutionContext>::ProvideTo(context, registry);
++    }
++    return *registry;
++  }
++
++  EventSource* Get(const String& key) {
++    auto it = entries_.find(key);
++    return it == entries_.end() ? nullptr : it->value.Get();
++  }
++
++  void Set(const String& key, EventSource* source) {
++    entries_.Set(key, WeakMember<EventSource>(source));
++  }
++
++  void Trace(Visitor* visitor) const override {
++    Supplement<ExecutionContext>::Trace(visitor);
++    visitor->Trace(entries_);
++  }
++
++ private:
++  HeapHashMap<String, WeakMember<EventSource>> entries_;
++};
++
++class ElementDisconnectObserver final : public MutationObserver::Delegate {
++ public:
++  explicit ElementDisconnectObserver(EventSource* source) : source_(source) {}
++
++  ExecutionContext* GetExecutionContext() const override {
++    return source_ ? source_->GetExecutionContext() : nullptr;
++  }
++
++  void Deliver(const MutationRecordVector&, MutationObserver&) override {
++    if (source_) {
++      source_->CheckBoundElementConnection();
++    }
++  }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(source_);
++    MutationObserver::Delegate::Trace(visitor);
++  }
++
++ private:
++  WeakMember<EventSource> source_;
++};
++
+ }  // anonymous namespace
+ 
+ const uint64_t EventSource::kDefaultReconnectDelay = 3000;
+@@ -252,7 +316,47 @@ inline EventSource::EventSource(ScriptState* script_state,
+   }
+ 
+   String content_type;
+-  if (event_source_init->hasBody()) {
++  const bool has_form =
++      event_source_init->hasForm() && event_source_init->form();
++  if (has_form && event_source_init->hasBody()) {
++    v8::Local<v8::Value> body = event_source_init->body().V8Value();
++    if (!body.IsEmpty() && !body->IsNull() && !body->IsUndefined()) {
++      exception_state.ThrowTypeError("Cannot specify both form and body.");
++      return;
++    }
++  }
++  if (has_form) {
++    HTMLFormElement* form = event_source_init->form();
++    HTMLElement* submitter = event_source_init->hasSubmitter()
++                                 ? event_source_init->submitter()
++                                 : nullptr;
++    FormData* form_data = FormData::Create(form, submitter, exception_state);
++    if (exception_state.HadException()) {
++      return;
++    }
++    if (method_ == "GET" || method_ == "HEAD" || method_ == "DELETE") {
++      String encoded_query =
++          form_data->EncodeFormData(EncodedFormData::kFormUrlEncoded)
++              ->FlattenToString();
++      if (!encoded_query.empty()) {
++        String existing = current_url_.Query().ToString();
++        current_url_.SetQuery(existing.empty()
++                                  ? encoded_query
++                                  : StrCat({existing, "&", encoded_query}));
++      }
++    } else {
++      const bool multipart = EqualIgnoringAsciiCase(
++          form->getAttribute(AtomicString("enctype")), "multipart/form-data");
++      if (multipart) {
++        request_body_ = form_data->EncodeMultiPartFormData();
++        content_type = request_body_->FormatContentTypeWithBoundary();
++      } else {
++        request_body_ =
++            form_data->EncodeFormData(EncodedFormData::kFormUrlEncoded);
++        content_type = "application/x-www-form-urlencoded";
++      }
++    }
++  } else if (event_source_init->hasBody()) {
+     v8::Local<v8::Value> body = event_source_init->body().V8Value();
+     if (!body.IsEmpty() && !body->IsNull() && !body->IsUndefined()) {
+       if (method_ == "GET" || method_ == "HEAD") {
+@@ -331,6 +435,30 @@ inline EventSource::EventSource(ScriptState* script_state,
+     abort_handle_ = abort_signal_->AddAlgorithm(
+         BindOnce(&EventSource::AbortFromSignal, WrapWeakPersistent(this)));
+   }
++
++  cancel_key_ = event_source_init->cancelKey();
++  if (!cancel_key_.empty()) {
++    EventSourceCancelRegistry& registry =
++        EventSourceCancelRegistry::From(*context);
++    if (EventSource* previous = registry.Get(cancel_key_)) {
++      if (previous != this) {
++        previous->CancelFromNative(AtomicString("cancelled"));
++      }
++    }
++    registry.Set(cancel_key_, this);
++  }
++
++  if (event_source_init->hasCancelOnDisconnect() &&
++      event_source_init->cancelOnDisconnect()) {
++    bound_element_ = event_source_init->cancelOnDisconnect();
++    auto* delegate = MakeGarbageCollected<ElementDisconnectObserver>(this);
++    disconnect_observer_ = MutationObserver::Create(delegate);
++    MutationObserverInit* observer_init = MutationObserverInit::Create();
++    observer_init->setChildList(true);
++    observer_init->setSubtree(true);
++    disconnect_observer_->observe(&bound_element_->GetDocument(), observer_init,
++                                  ASSERT_NO_EXCEPTION);
++  }
+ }
+ 
+ EventSource* EventSource::Create(ScriptState* script_state,
+@@ -382,7 +510,11 @@ void EventSource::Connect() {
+     return;
+   }
+   if (abort_signal_ && abort_signal_->aborted()) {
+-    AbortConnectionAttempt();
++    AbortFromSignal();
++    return;
++  }
++  if (bound_element_ && !bound_element_->isConnected()) {
++    CancelFromNative(AtomicString("disconnected"));
+     return;
+   }
+ 
+@@ -477,11 +609,13 @@ void EventSource::ScheduleReconnect(RetryReason reason) {
+     return;
+   }
+   if (!ShouldRetry(reason)) {
+-    FailConnection();
++    CloseWithReason(reason == RetryReason::kCleanEnd ? AtomicString("completed")
++                                                     : AtomicString("error"),
++                    reason != RetryReason::kCleanEnd);
+     return;
+   }
+   if (retry_max_count_ > 0 && retry_count_ >= retry_max_count_) {
+-    FailConnection();
++    CloseWithReason(AtomicString("retries-exhausted"), true);
+     return;
+   }
+ 
+@@ -504,6 +638,23 @@ void EventSource::ScheduleReconnect(RetryReason reason) {
+ 
+   state_ = kConnecting;
+   connect_timer_.StartOneShot(base::Milliseconds(delay), FROM_HERE);
++  const char* reason_text = "error";
++  switch (reason) {
++    case RetryReason::kNetworkError:
++      reason_text = "network";
++      break;
++    case RetryReason::kHttpError:
++      reason_text = "http";
++      break;
++    case RetryReason::kCleanEnd:
++      reason_text = "end";
++      break;
++    case RetryReason::kInvalidResponse:
++      reason_text = "invalid-response";
++      break;
++  }
++  DispatchStateEvent(AtomicString("retry"), AtomicString(reason_text),
++                     static_cast<unsigned>(retry_count_), delay);
+   DispatchEvent(*Event::Create(event_type_names::kError));
+ }
+ 
+@@ -547,6 +698,7 @@ void EventSource::close() {
+   buffering_response_ = false;
+   paused_for_visibility_ = false;
+   response_body_.clear();
++  DisconnectObserver();
+ 
+   if (loader_) {
+     loader_->Cancel();
+@@ -634,7 +786,6 @@ void EventSource::DidReceiveResponse(uint64_t identifier,
+     buffered_status_ = status_code;
+     buffered_status_text_ = response.HttpStatusText();
+     buffered_url_ = current_url_;
+-    buffered_mime_type_ = response.MimeType();
+     buffered_headers_.clear();
+     for (const auto& header : response.HttpHeaderFields()) {
+       buffered_headers_.emplace_back(header.key, header.value);
+@@ -718,29 +869,18 @@ void EventSource::FinishBufferedResponse() {
+   ScriptState* script_state = script_state_.Get();
+   if (script_state && script_state->ContextIsValid()) {
+     ScriptState::Scope scope(script_state);
+-    FetchResponseData* data = FetchResponseData::Create();
+-    data->SetStatus(buffered_status_);
+-    data->SetStatusMessage(buffered_status_text_);
+-    Vector<KURL> urls;
+-    urls.push_back(buffered_url_);
+-    data->SetURLList(urls);
++    FetchHeaderList* header_list = MakeGarbageCollected<FetchHeaderList>();
+     for (const auto& header : buffered_headers_) {
+-      data->HeaderList()->Append(header.first, header.second);
+-    }
+-    data->SetMimeType(buffered_mime_type_);
+-    if (!response_body_.empty()) {
+-      scoped_refptr<EncodedFormData> body =
+-          EncodedFormData::Create(base::as_byte_span(response_body_));
+-      BodyStreamBuffer* buffer =
+-          BodyStreamBuffer::Create(script_state,
+-                                   MakeGarbageCollected<FormDataBytesConsumer>(
+-                                       GetExecutionContext(), std::move(body)),
+-                                   nullptr, nullptr);
+-      data->ReplaceBodyStreamBuffer(buffer);
++      header_list->Append(header.first, header.second);
+     }
+-    Response* response = Response::Create(GetExecutionContext(), data);
+-    DispatchEvent(*EventSourceResponseEvent::Create(event_type_names::kResponse,
+-                                                    response));
++    Headers* headers = Headers::Create(header_list);
++    headers->SetGuard(Headers::kResponseGuard);
++    DOMArrayBuffer* body =
++        DOMArrayBuffer::Create(base::as_byte_span(response_body_));
++    DispatchEvent(*EventSourceResponseEvent::Create(
++        event_type_names::kResponse,
++        base::checked_cast<unsigned short>(buffered_status_),
++        buffered_status_text_.GetString(), headers, buffered_url_, body));
+   }
+   response_body_.clear();
+ 
+@@ -748,14 +888,10 @@ void EventSource::FinishBufferedResponse() {
+   buffered_status_ = 0;
+   buffered_status_text_ = g_null_atom;
+   buffered_url_ = KURL();
+-  buffered_mime_type_ = g_null_atom;
+   buffered_headers_.clear();
+ 
+   if (status == 200 || status == 204 || (status >= 300 && status < 400)) {
+-    if (parser_) {
+-      parser_->Stop();
+-    }
+-    state_ = kClosed;
++    CloseWithReason(AtomicString("completed"), false);
+     return;
+   }
+ 
+@@ -764,7 +900,7 @@ void EventSource::FinishBufferedResponse() {
+     return;
+   }
+ 
+-  FailConnection();
++  CloseWithReason(AtomicString("error"), true);
+ }
+ 
+ void EventSource::OnMessageEvent(const AtomicString& event_type,
+@@ -784,7 +920,8 @@ void EventSource::OnReconnectionTimeSet(uint64_t reconnection_time) {
+   retry_interval_ = reconnection_time;
+ }
+ 
+-void EventSource::AbortConnectionAttempt() {
++void EventSource::CloseWithReason(const AtomicString& reason,
++                                  bool dispatch_error) {
+   if (state_ == kClosed) {
+     return;
+   }
+@@ -796,24 +933,70 @@ void EventSource::AbortConnectionAttempt() {
+   if (parser_) {
+     parser_->Stop();
+   }
+-  loader_ = nullptr;
+-  buffering_response_ = false;
+-  response_body_.clear();
+   if (connect_timer_.IsActive()) {
+     connect_timer_.Stop();
+   }
+   state_ = kClosed;
+   paused_for_visibility_ = false;
++  buffering_response_ = false;
++  response_body_.clear();
++  DisconnectObserver();
+ 
+-  DispatchEvent(*Event::Create(event_type_names::kError));
++  ThreadableLoader* loader = loader_.Get();
++  if (loader) {
++    loader->Cancel();
++  }
++  loader_ = nullptr;
++
++  if (dispatch_error) {
++    DispatchEvent(*Event::Create(event_type_names::kError));
++  }
++  DispatchStateEvent(event_type_names::kClose, reason, 0, 0);
++}
++
++void EventSource::DispatchStateEvent(const AtomicString& type,
++                                     const AtomicString& reason,
++                                     unsigned attempt,
++                                     uint64_t delay) {
++  ExecutionContext* context = GetExecutionContext();
++  if (!context ||
++      !RuntimeEnabledFeatures::EventSourceExtendedEnabled(context)) {
++    return;
++  }
++  DispatchEvent(*EventSourceStateEvent::Create(type, reason, attempt, delay));
++}
++
++void EventSource::DisconnectObserver() {
++  if (disconnect_observer_) {
++    disconnect_observer_->disconnect();
++    disconnect_observer_ = nullptr;
++  }
++  bound_element_ = nullptr;
++}
++
++void EventSource::AbortConnectionAttempt() {
++  CloseWithReason(AtomicString("error"), true);
+ }
+ 
+ void EventSource::AbortFromSignal() {
+-  AbortConnectionAttempt();
++  CloseWithReason(AtomicString("aborted"), false);
++}
++
++void EventSource::CancelFromNative(const AtomicString& reason) {
++  CloseWithReason(reason, false);
++}
++
++void EventSource::CheckBoundElementConnection() {
++  if (state_ == kClosed) {
++    return;
++  }
++  if (bound_element_ && !bound_element_->isConnected()) {
++    CancelFromNative(AtomicString("disconnected"));
++  }
+ }
+ 
+ void EventSource::FailConnection() {
+-  AbortConnectionAttempt();
++  CloseWithReason(AtomicString("error"), true);
+ }
+ 
+ void EventSource::PageVisibilityChanged() {
+@@ -875,6 +1058,8 @@ bool EventSource::HasPendingActivity() const {
+ void EventSource::Trace(Visitor* visitor) const {
+   visitor->Trace(script_state_);
+   visitor->Trace(request_headers_);
++  visitor->Trace(bound_element_);
++  visitor->Trace(disconnect_observer_);
+   visitor->Trace(abort_signal_);
+   visitor->Trace(abort_handle_);
+   visitor->Trace(parser_);
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.h b/third_party/blink/renderer/modules/eventsource/event_source.h
+index 7c7c1d59b8..222fe089f9 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.h
++++ b/third_party/blink/renderer/modules/eventsource/event_source.h
+@@ -50,9 +50,11 @@
+ namespace blink {
+ 
+ class DOMWrapperWorld;
++class Element;
+ class EventSourceInit;
+ class ExceptionState;
+ class Headers;
++class MutationObserver;
+ class ResourceResponse;
+ 
+ class MODULES_EXPORT EventSource final
+@@ -89,8 +91,11 @@ class MODULES_EXPORT EventSource final
+   DEFINE_ATTRIBUTE_EVENT_LISTENER(message, kMessage)
+   DEFINE_ATTRIBUTE_EVENT_LISTENER(error, kError)
+   DEFINE_ATTRIBUTE_EVENT_LISTENER(response, kResponse)
++  DEFINE_ATTRIBUTE_EVENT_LISTENER(close, kClose)
+ 
+   void close();
++  void CancelFromNative(const AtomicString& reason);
++  void CheckBoundElementConnection();
+ 
+   const AtomicString& InterfaceName() const override;
+   ExecutionContext* GetExecutionContext() const override;
+@@ -146,6 +151,12 @@ class MODULES_EXPORT EventSource final
+   void AbortConnectionAttempt();
+   void FailConnection();
+   void AbortFromSignal();
++  void CloseWithReason(const AtomicString& reason, bool dispatch_error);
++  void DispatchStateEvent(const AtomicString& type,
++                          const AtomicString& reason,
++                          unsigned attempt,
++                          uint64_t delay);
++  void DisconnectObserver();
+   bool ShouldRetry(RetryReason) const;
+   void FinishBufferedResponse();
+   void PauseForVisibility();
+@@ -174,6 +185,9 @@ class MODULES_EXPORT EventSource final
+   uint64_t retry_max_count_ = 0;
+   uint64_t retry_count_ = 0;
+   String initial_last_event_id_;
++  String cancel_key_;
++  Member<Element> bound_element_;
++  Member<MutationObserver> disconnect_observer_;
+   Member<AbortSignal> abort_signal_;
+   Member<AbortSignal::AlgorithmHandle> abort_handle_;
+   bool paused_for_visibility_ = false;
+@@ -182,7 +196,6 @@ class MODULES_EXPORT EventSource final
+   int buffered_status_ = 0;
+   AtomicString buffered_status_text_;
+   KURL buffered_url_;
+-  AtomicString buffered_mime_type_;
+   Vector<std::pair<String, String>> buffered_headers_;
+ 
+   Member<EventSourceParser> parser_;
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.idl b/third_party/blink/renderer/modules/eventsource/event_source.idl
+index f05df08b09..92c3c9cd3a 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.idl
++++ b/third_party/blink/renderer/modules/eventsource/event_source.idl
+@@ -50,5 +50,6 @@
+     attribute EventHandler onmessage;
+     attribute EventHandler onerror;
+     [RuntimeEnabled=EventSourceExtended] attribute EventHandler onresponse;
++    [RuntimeEnabled=EventSourceExtended] attribute EventHandler onclose;
+     void close();
+ };
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_init.idl b/third_party/blink/renderer/modules/eventsource/event_source_init.idl
+index 5fb4c1bc4a..e578fa8d70 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source_init.idl
++++ b/third_party/blink/renderer/modules/eventsource/event_source_init.idl
+@@ -14,4 +14,8 @@ dictionary EventSourceInit {
+     [RuntimeEnabled=EventSourceExtended] EventSourceRetryOptions retry;
+     [RuntimeEnabled=EventSourceExtended] boolean openWhenHidden = true;
+     [RuntimeEnabled=EventSourceExtended] EventSourceResponseMode responseMode = "sse";
++    [RuntimeEnabled=EventSourceExtended] HTMLFormElement? form;
++    [RuntimeEnabled=EventSourceExtended] HTMLElement? submitter;
++    [RuntimeEnabled=EventSourceExtended] DOMString cancelKey = "";
++    [RuntimeEnabled=EventSourceExtended] Element? cancelOnDisconnect;
+ };
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_response_event.cc b/third_party/blink/renderer/modules/eventsource/event_source_response_event.cc
+index 5777b3bed6..18e974b35c 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source_response_event.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source_response_event.cc
+@@ -4,35 +4,40 @@
+ 
+ #include "third_party/blink/renderer/modules/eventsource/event_source_response_event.h"
+ 
+-#include "third_party/blink/renderer/core/fetch/response.h"
++#include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ 
+ namespace blink {
+ 
+ EventSourceResponseEvent* EventSourceResponseEvent::Create(
+     const AtomicString& type,
+-    const EventSourceResponseEventInit* init) {
+-  return MakeGarbageCollected<EventSourceResponseEvent>(type, init);
++    unsigned short status,
++    const String& status_text,
++    Headers* headers,
++    const KURL& url,
++    DOMArrayBuffer* body) {
++  return MakeGarbageCollected<EventSourceResponseEvent>(
++      type, status, status_text, headers, url, body);
+ }
+ 
+-EventSourceResponseEvent* EventSourceResponseEvent::Create(
+-    const AtomicString& type,
+-    Response* response) {
+-  return MakeGarbageCollected<EventSourceResponseEvent>(type, response);
+-}
+-
+-EventSourceResponseEvent::EventSourceResponseEvent(
+-    const AtomicString& type,
+-    const EventSourceResponseEventInit* init)
+-    : Event(type, init), response_(init->response()) {}
+-
+ EventSourceResponseEvent::EventSourceResponseEvent(const AtomicString& type,
+-                                                   Response* response)
+-    : Event(type, Bubbles::kNo, Cancelable::kNo), response_(response) {}
++                                                   unsigned short status,
++                                                   const String& status_text,
++                                                   Headers* headers,
++                                                   const KURL& url,
++                                                   DOMArrayBuffer* body)
++    : Event(type, Bubbles::kNo, Cancelable::kNo),
++      status_(status),
++      status_text_(status_text),
++      headers_(headers),
++      url_(url.GetString()),
++      ok_(status >= 200 && status <= 299),
++      body_(body) {}
+ 
+ EventSourceResponseEvent::~EventSourceResponseEvent() = default;
+ 
+ void EventSourceResponseEvent::Trace(Visitor* visitor) const {
+-  visitor->Trace(response_);
++  visitor->Trace(headers_);
++  visitor->Trace(body_);
+   Event::Trace(visitor);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_response_event.h b/third_party/blink/renderer/modules/eventsource/event_source_response_event.h
+index 78905a21b5..fae9beed4f 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source_response_event.h
++++ b/third_party/blink/renderer/modules/eventsource/event_source_response_event.h
+@@ -5,10 +5,11 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_EVENTSOURCE_EVENT_SOURCE_RESPONSE_EVENT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_EVENTSOURCE_EVENT_SOURCE_RESPONSE_EVENT_H_
+ 
+-#include "third_party/blink/renderer/bindings/modules/v8/v8_event_source_response_event_init.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+-#include "third_party/blink/renderer/core/fetch/response.h"
++#include "third_party/blink/renderer/core/fetch/headers.h"
++#include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer.h"
+ #include "third_party/blink/renderer/modules/modules_export.h"
++#include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ 
+ namespace blink {
+ 
+@@ -17,21 +18,36 @@ class MODULES_EXPORT EventSourceResponseEvent final : public Event {
+ 
+  public:
+   static EventSourceResponseEvent* Create(const AtomicString& type,
+-                                          const EventSourceResponseEventInit*);
+-  static EventSourceResponseEvent* Create(const AtomicString& type,
+-                                          Response* response);
++                                          unsigned short status,
++                                          const String& status_text,
++                                          Headers* headers,
++                                          const KURL& url,
++                                          DOMArrayBuffer* body);
+ 
+   EventSourceResponseEvent(const AtomicString& type,
+-                           const EventSourceResponseEventInit*);
+-  EventSourceResponseEvent(const AtomicString& type, Response* response);
++                           unsigned short status,
++                           const String& status_text,
++                           Headers* headers,
++                           const KURL& url,
++                           DOMArrayBuffer* body);
+   ~EventSourceResponseEvent() override;
+ 
+-  Response* response() const { return response_.Get(); }
++  unsigned short status() const { return status_; }
++  String statusText() const { return status_text_; }
++  Headers* headers() const { return headers_.Get(); }
++  String url() const { return url_; }
++  bool ok() const { return ok_; }
++  DOMArrayBuffer* body() const { return body_.Get(); }
+ 
+   void Trace(Visitor* visitor) const override;
+ 
+  private:
+-  Member<Response> response_;
++  unsigned short status_;
++  String status_text_;
++  Member<Headers> headers_;
++  String url_;
++  bool ok_;
++  Member<DOMArrayBuffer> body_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_response_event.idl b/third_party/blink/renderer/modules/eventsource/event_source_response_event.idl
+index 19655a33de..b994c03da6 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source_response_event.idl
++++ b/third_party/blink/renderer/modules/eventsource/event_source_response_event.idl
+@@ -2,16 +2,14 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-// https://html.spec.whatwg.org/C/#the-eventsource-interface
+-
+ [
+     Exposed=(Window,Worker),
+     RuntimeEnabled=EventSourceExtended
+ ] interface EventSourceResponseEvent : Event {
+-    constructor(DOMString type, EventSourceResponseEventInit eventInitDict);
+-    [SameObject] readonly attribute Response response;
+-};
+-
+-dictionary EventSourceResponseEventInit : EventInit {
+-    required Response response;
++    readonly attribute unsigned short status;
++    readonly attribute ByteString statusText;
++    [SameObject] readonly attribute Headers headers;
++    readonly attribute USVString url;
++    readonly attribute boolean ok;
++    [SameObject] readonly attribute ArrayBuffer body;
+ };
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_state_event.cc b/third_party/blink/renderer/modules/eventsource/event_source_state_event.cc
+new file mode 100644
+index 0000000000..ae4519fd44
+--- /dev/null
++++ b/third_party/blink/renderer/modules/eventsource/event_source_state_event.cc
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/modules/eventsource/event_source_state_event.h"
++
++namespace blink {
++
++EventSourceStateEvent* EventSourceStateEvent::Create(const AtomicString& type,
++                                                     const String& reason,
++                                                     unsigned attempt,
++                                                     uint64_t delay) {
++  return MakeGarbageCollected<EventSourceStateEvent>(type, reason, attempt,
++                                                     delay);
++}
++
++EventSourceStateEvent::EventSourceStateEvent(const AtomicString& type,
++                                             const String& reason,
++                                             unsigned attempt,
++                                             uint64_t delay)
++    : Event(type, Bubbles::kNo, Cancelable::kNo),
++      reason_(reason),
++      attempt_(attempt),
++      delay_(delay) {}
++
++EventSourceStateEvent::~EventSourceStateEvent() = default;
++
++}  // namespace blink
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_state_event.h b/third_party/blink/renderer/modules/eventsource/event_source_state_event.h
+new file mode 100644
+index 0000000000..ebe98d80b4
+--- /dev/null
++++ b/third_party/blink/renderer/modules/eventsource/event_source_state_event.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_EVENTSOURCE_EVENT_SOURCE_STATE_EVENT_H_
++#define THIRD_PARTY_BLINK_RENDERER_MODULES_EVENTSOURCE_EVENT_SOURCE_STATE_EVENT_H_
++
++#include "third_party/blink/renderer/core/dom/events/event.h"
++#include "third_party/blink/renderer/modules/modules_export.h"
++
++namespace blink {
++
++class MODULES_EXPORT EventSourceStateEvent final : public Event {
++  DEFINE_WRAPPERTYPEINFO();
++
++ public:
++  static EventSourceStateEvent* Create(const AtomicString& type,
++                                       const String& reason,
++                                       unsigned attempt,
++                                       uint64_t delay);
++
++  EventSourceStateEvent(const AtomicString& type,
++                        const String& reason,
++                        unsigned attempt,
++                        uint64_t delay);
++  ~EventSourceStateEvent() override;
++
++  String reason() const { return reason_; }
++  unsigned attempt() const { return attempt_; }
++  uint64_t delay() const { return delay_; }
++
++ private:
++  String reason_;
++  unsigned attempt_;
++  uint64_t delay_;
++};
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_MODULES_EVENTSOURCE_EVENT_SOURCE_STATE_EVENT_H_
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_state_event.idl b/third_party/blink/renderer/modules/eventsource/event_source_state_event.idl
+new file mode 100644
+index 0000000000..ffe86a2889
+--- /dev/null
++++ b/third_party/blink/renderer/modules/eventsource/event_source_state_event.idl
+@@ -0,0 +1,12 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++[
++    Exposed=(Window,Worker),
++    RuntimeEnabled=EventSourceExtended
++] interface EventSourceStateEvent : Event {
++    readonly attribute DOMString reason;
++    readonly attribute unsigned long attempt;
++    readonly attribute unsigned long long delay;
++};
+-- 
+2.56.1
+
