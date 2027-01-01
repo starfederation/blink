@@ -12,6 +12,6 @@ fi
 
 cd "$src"
 if [ ! -f "$out/args.gn" ]; then
-  gn gen "$out" --args='is_debug=false is_component_build=false symbol_level=0 target_cpu="x64"'
+  "buildtools/linux64/gn" gen "$out" --args='is_debug=false is_component_build=false symbol_level=0 target_cpu="x64"'
 fi
-autoninja -C "$out" content_shell
+ninja -C "$out" content_shell
